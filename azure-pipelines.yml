@@ -1,0 +1,121 @@
+
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  name: nextopagent
+
+stages:
+
+# ==================================
+# STAGE 1: BUILD APPLICATION
+# ==================================
+
+- stage: Build
+  displayName: 'Build NextOps Dashboard'
+
+  jobs:
+  - job: BuildApplication
+    displayName: 'React Application Build'
+
+    steps:
+
+    # 1. Checkout source code
+    - checkout: self
+      displayName: 'Checkout Source Code'
+
+    # 2. Install Node.js 20
+    - task: UseNode@1
+      displayName: 'Install Node.js 20'
+      inputs:
+        version: '20.x'
+
+    # 3. Verify Node and npm
+    - script: |
+        node --version
+        npm --version
+      displayName: 'Verify Node.js and npm'
+
+    # 4. Install dependencies
+    - script: |
+        npm ci
+      displayName: 'Install NPM Dependencies'
+
+    # 5. Build application
+    - script: |
+        npm run build
+      displayName: 'Build React Application'
+
+    # 6. Verify build output
+    - script: |
+        echo Checking production build...
+        dir dist
+        if not exist dist\index.html exit /b 1
+        echo Build verification successful!
+      displayName: 'Verify Build Output'
+
+
+    # 7. Publish build artifact
+    - publish: $(Build.SourcesDirectory)/dist
+      artifact: nextops-dashboard
+      displayName: 'Publish Build Artifact'
+
+# =========================
+# STAGE 2: DEPLOY ON LINUX VM
+# =========================
+- stage: Deploy
+  displayName: Deploy to Linux VM
+  dependsOn: Build
+
+  jobs:
+  - deployment: DeployNextOps
+    displayName: Deploy NextOps to Nginx
+
+    environment:
+      name: vm
+      resourceName: gennexvm
+      resourceType: virtualMachine
+
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - download: current
+            artifact: nextops-dashboard
+
+          - bash: |
+              set -e
+
+              echo "Starting deployment..."
+
+              ARTIFACT_PATH="$(Pipeline.Workspace)/nextops-dashboard"
+
+              if [ ! -f "$ARTIFACT_PATH/index.html" ]; then
+                echo "ERROR: index.html not found in artifact"
+                exit 1
+              fi
+
+              echo "Removing old website files..."
+              sudo -n find /var/www/html -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+
+              echo "Copying new build files..."
+              sudo -n cp -a "$ARTIFACT_PATH/." /var/www/html/
+
+              echo "Setting Nginx web directory permissions..."
+              sudo -n chown -R www-data:www-data /var/www/html
+
+              echo "Checking Nginx configuration..."
+              sudo -n nginx -t
+
+              echo "Reloading Nginx..."
+              sudo -n systemctl reload nginx
+
+              echo "Verifying deployment..."
+              test -f /var/www/html/index.html
+
+              echo "Deployment completed successfully!"
+
+            displayName: Deploy Artifact to Nginx
